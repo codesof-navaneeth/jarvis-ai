@@ -20,6 +20,8 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.*
@@ -34,6 +36,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
@@ -42,6 +45,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.UUID
 
 private val BgCanvas = Color(0xFF0D0F14)
 private val BgSurface = Color(0xFF171B22)
@@ -71,11 +75,74 @@ fun JarvisApp() {
     var groqKey by remember { mutableStateOf(prefs.getString("groq_key", "") ?: "") }
     var openRouterKey by remember { mutableStateOf(prefs.getString("or_key", "") ?: "") }
     var showSettings by remember { mutableStateOf(groqKey.isBlank() && openRouterKey.isBlank()) }
+    var showHistory by remember { mutableStateOf(false) }
 
-    val messages = remember { mutableStateListOf<ChatMsg>() }
+    val savedSessions = remember {
+        mutableStateListOf<ChatSession>().apply { addAll(ChatStorage.loadSessions(context)) }
+    }
+    var currentSessionId by remember {
+        mutableStateOf(savedSessions.firstOrNull()?.id ?: UUID.randomUUID().toString())
+    }
+    val messages = remember {
+        mutableStateListOf<ChatMsg>().apply {
+            savedSessions.firstOrNull()?.messages?.let { addAll(it) }
+        }
+    }
+
     var inputText by remember { mutableStateOf("") }
     var isStreaming by remember { mutableStateOf(false) }
     var activeJob by remember { mutableStateOf<Job?>(null) }
+    var streamGeneration by remember { mutableStateOf(0) }
+
+    fun persistCurrentChat() {
+        val snapshot = messages.toList()
+        if (snapshot.isEmpty()) return
+        val firstUser = snapshot.firstOrNull { it.role == "user" }?.content?.take(42) ?: "New Chat"
+        val updated = ChatSession(
+            id = currentSessionId,
+            title = firstUser,
+            updatedAt = System.currentTimeMillis(),
+            messages = snapshot
+        )
+        val idx = savedSessions.indexOfFirst { it.id == currentSessionId }
+        if (idx >= 0) savedSessions[idx] = updated else savedSessions.add(0, updated)
+        savedSessions.sortByDescending { it.updatedAt }
+        ChatStorage.saveSessions(context, savedSessions.toList())
+    }
+
+    fun cancelActiveStream() {
+        streamGeneration++
+        activeJob?.cancel()
+        activeJob = null
+        isStreaming = false
+    }
+
+    fun startNewChat() {
+        cancelActiveStream()
+        persistCurrentChat()
+        currentSessionId = UUID.randomUUID().toString()
+        messages.clear()
+        inputText = ""
+    }
+
+    fun openSession(session: ChatSession) {
+        cancelActiveStream()
+        persistCurrentChat()
+        currentSessionId = session.id
+        messages.clear()
+        messages.addAll(session.messages)
+        showHistory = false
+    }
+
+    fun deleteSession(session: ChatSession) {
+        savedSessions.removeAll { it.id == session.id }
+        ChatStorage.saveSessions(context, savedSessions.toList())
+        if (session.id == currentSessionId) {
+            cancelActiveStream()
+            currentSessionId = UUID.randomUUID().toString()
+            messages.clear()
+        }
+    }
 
     fun sendMessage(rawPrompt: String) {
         val prompt = rawPrompt.trim()
@@ -84,7 +151,7 @@ fun JarvisApp() {
 
         val pool = buildList {
             if (groqKey.isNotBlank()) add(
-                ProviderConfig("groq", "https://api.groq.com/openai/v1/chat/completions", groqKey.trim(), "openai/gpt-oss-20b")
+                ProviderConfig("groq", "https://api.groq.com/openai/v1/chat/completions", groqKey.trim(), "llama-3.3-70b-versatile")
             )
             if (openRouterKey.isNotBlank()) add(
                 ProviderConfig("openrouter", "https://openrouter.ai/api/v1/chat/completions", openRouterKey.trim(), "openrouter/free")
@@ -94,45 +161,53 @@ fun JarvisApp() {
         messages.add(ChatMsg("user", prompt))
         val replyIdx = messages.size
         messages.add(ChatMsg("assistant", ""))
+        persistCurrentChat()
+
         isStreaming = true
+        val myGen = ++streamGeneration
 
         activeJob = scope.launch {
-            listState.animateScrollToItem(messages.lastIndex)
+            if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
             try {
                 var streamed = ""
                 val (finalText, winner) = HedgingEngine.streamChat(
                     providers = pool,
                     history = messages.dropLast(1)
                 ) { token ->
+                    if (streamGeneration != myGen) return@streamChat
                     streamed += token
                     launch(Dispatchers.Main) {
-                        if (replyIdx < messages.size) {
+                        if (streamGeneration == myGen && replyIdx < messages.size) {
                             messages[replyIdx] = ChatMsg("assistant", streamed)
                         }
                     }
                 }
                 withContext(Dispatchers.Main) {
-                    if (replyIdx < messages.size) {
+                    if (streamGeneration == myGen && replyIdx < messages.size) {
                         messages[replyIdx] = ChatMsg("assistant", finalText, winner)
+                        persistCurrentChat()
                     }
                 }
             } catch (_: CancellationException) {
                 withContext(Dispatchers.Main) {
-                    if (replyIdx < messages.size && messages[replyIdx].content.isBlank()) {
+                    if (streamGeneration == myGen && replyIdx < messages.size && messages[replyIdx].content.isBlank()) {
                         messages[replyIdx] = ChatMsg("assistant", "_Generation stopped._")
                     }
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
-                    if (replyIdx < messages.size) {
+                    if (streamGeneration == myGen && replyIdx < messages.size) {
                         messages[replyIdx] = ChatMsg("assistant", "**Error:** ${e.message}")
+                        persistCurrentChat()
                     }
                 }
             } finally {
-                isStreaming = false
-                activeJob = null
-                if (messages.isNotEmpty()) {
-                    listState.animateScrollToItem(messages.lastIndex)
+                if (streamGeneration == myGen) {
+                    isStreaming = false
+                    activeJob = null
+                    if (messages.isNotEmpty()) {
+                        listState.animateScrollToItem(messages.lastIndex)
+                    }
                 }
             }
         }
@@ -151,7 +226,7 @@ fun JarvisApp() {
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(BgCanvas.copy(alpha = 0.94f))
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -192,12 +267,14 @@ fun JarvisApp() {
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     HeaderIconButton(
+                        icon = Icons.Rounded.History,
+                        label = "Chats",
+                        onClick = { showHistory = true }
+                    )
+                    HeaderIconButton(
                         icon = Icons.Rounded.Add,
                         label = "New",
-                        onClick = {
-                            activeJob?.cancel()
-                            messages.clear()
-                        }
+                        onClick = { startNewChat() }
                     )
                     HeaderIconButton(
                         icon = Icons.Rounded.Key,
@@ -209,7 +286,7 @@ fun JarvisApp() {
 
             HorizontalDivider(color = BorderSubtle, thickness = 1.dp)
 
-            // Main Content Area (Centered max 820dp for DeX, full width on phone)
+            // Main Content Area
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -296,7 +373,7 @@ fun JarvisApp() {
                             )
                             .clickable(enabled = isStreaming || canSend) {
                                 if (isStreaming) {
-                                    activeJob?.cancel()
+                                    cancelActiveStream()
                                 } else {
                                     sendMessage(inputText)
                                 }
@@ -319,14 +396,83 @@ fun JarvisApp() {
         }
     }
 
+    // Local Chat History Dialog
+    if (showHistory) {
+        AlertDialog(
+            onDismissRequest = { showHistory = false },
+            containerColor = BgSurface,
+            titleContentColor = TextPrimary,
+            title = { Text("Saved Chats", fontWeight = FontWeight.SemiBold, fontSize = 18.sp) },
+            text = {
+                if (savedSessions.isEmpty()) {
+                    Text("No saved conversations yet.", color = TextMuted, fontSize = 13.sp)
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 360.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(savedSessions, key = { it.id }) { session ->
+                            val isCurrent = session.id == currentSessionId
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (isCurrent) Color(0xFF222834) else Color(0xFF12161E))
+                                    .border(
+                                        1.dp,
+                                        if (isCurrent) Color(0xFF7C9CFF).copy(alpha = 0.5f) else BorderSubtle,
+                                        RoundedCornerShape(12.dp)
+                                    )
+                                    .clickable { openSession(session) }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = session.title,
+                                        color = TextPrimary,
+                                        fontSize = 14.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${session.messages.size} messages",
+                                        color = TextMuted,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { deleteSession(session) },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Delete chat",
+                                        tint = TextMuted,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showHistory = false }) {
+                    Text("Close", color = Color(0xFF7C9CFF))
+                }
+            }
+        )
+    }
+
+    // API Keys Dialog
     if (showSettings) {
         AlertDialog(
             onDismissRequest = { showSettings = false },
             containerColor = BgSurface,
             titleContentColor = TextPrimary,
-            title = {
-                Text("API Keys", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
-            },
+            title = { Text("API Keys", fontWeight = FontWeight.SemiBold, fontSize = 18.sp) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
@@ -468,11 +614,7 @@ private fun AssistantMessageRow(msg: ChatMsg) {
 
         Column(modifier = Modifier.weight(1f)) {
             if (msg.content.isEmpty()) {
-                Text(
-                    text = "Thinking...",
-                    color = TextMuted,
-                    fontSize = 14.sp
-                )
+                Text(text = "Thinking...", color = TextMuted, fontSize = 14.sp)
             } else {
                 MarkdownText(markdown = msg.content, textColor = TextPrimary)
             }
@@ -528,8 +670,8 @@ private fun EmptyWelcomeState(
     modifier: Modifier = Modifier
 ) {
     val suggestions = listOf(
+        "Introduce yourself",
         "Explain Kotlin coroutines simply",
-        "Compare Groq vs OpenRouter",
         "Draft a quick study plan for today"
     )
 

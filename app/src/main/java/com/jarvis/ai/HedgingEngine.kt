@@ -28,7 +28,7 @@ object HedgingEngine {
         staggerMs: Long = 4000L,
         onToken: (String) -> Unit
     ): Pair<String, String> = coroutineScope {
-        require(providers.isNotEmpty()) { "Add at least one API key in Settings (⚙)." }
+        require(providers.isNotEmpty()) { "Add at least one API key in Keys." }
 
         val winnerIndex = AtomicInteger(-1)
         val resultDeferred = CompletableDeferred<Pair<String, String>>()
@@ -41,12 +41,14 @@ object HedgingEngine {
 
             val job = launch(Dispatchers.IO) {
                 try {
-                    val fullText = callOpenAICompatStream(p, history) { token ->
+                    val fullText = callOpenAICompatStream(p, history, this) { token ->
                         if (winnerIndex.compareAndSet(-1, idx) || winnerIndex.get() == idx) {
-                            // Cancel all losing providers once we have a winner
                             jobs.forEachIndexed { jIdx, j -> if (jIdx != idx) j.cancel() }
                             onToken(token)
                         }
+                    }
+                    if (fullText.isBlank()) {
+                        throw RuntimeException("Empty response")
                     }
                     if (winnerIndex.get() == idx && !resultDeferred.isCompleted) {
                         resultDeferred.complete(fullText to p.name)
@@ -55,7 +57,6 @@ object HedgingEngine {
                     throw e
                 } catch (e: Exception) {
                     synchronized(errors) { errors.add("${p.name}: ${e.message}") }
-                    // Fast-fail to next provider immediately
                     if (winnerIndex.get() == -1 && idx + 1 < providers.size) {
                         launchProvider(idx + 1)
                     } else if (winnerIndex.get() == -1 && errors.size >= providers.size) {
@@ -67,7 +68,6 @@ object HedgingEngine {
             }
             jobs.add(job)
 
-            // Stagger timer for backup provider
             if (idx + 1 < providers.size) {
                 launch {
                     delay(staggerMs)
@@ -85,55 +85,67 @@ object HedgingEngine {
     private fun callOpenAICompatStream(
         p: ProviderConfig,
         history: List<ChatMsg>,
+        scope: CoroutineScope,
         onToken: (String) -> Unit
     ): String {
         val conn = (URL(p.url).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
-            connectTimeout = 15000
-            readTimeout = 30000
+            connectTimeout = 12000
+            readTimeout = 25000
             setRequestProperty("Content-Type", "application/json")
             setRequestProperty("Authorization", "Bearer ${p.apiKey}")
         }
 
-        val messagesJson = JSONArray().apply {
-            put(JSONObject().put("role", "system").put("content", SYSTEM_PROMPT))
-            history.forEach { put(JSONObject().put("role", it.role).put("content", it.content)) }
-        }
-
-        val payload = JSONObject()
-            .put("model", p.model)
-            .put("stream", true)
-            .put("messages", messagesJson)
-
-        conn.outputStream.use { it.write(payload.toString().toByteArray()) }
-
-        if (conn.responseCode !in 200..299) {
-            val err = conn.errorStream?.bufferedReader()?.readText() ?: "HTTP ${conn.responseCode}"
-            conn.disconnect()
-            throw RuntimeException("HTTP ${conn.responseCode}: $err")
-        }
-
-        val full = StringBuilder()
-        BufferedReader(InputStreamReader(conn.inputStream)).use { reader ->
-            var line: String?
-            while (reader.readLine().also { line = it } != null) {
-                val l = line ?: continue
-                if (!l.startsWith("data: ")) continue
-                val data = l.removePrefix("data: ").trim()
-                if (data.isEmpty() || data == "[DONE]") continue
-                try {
-                    val delta = JSONObject(data)
-                        .optJSONArray("choices")?.optJSONObject(0)
-                        ?.optJSONObject("delta")?.optString("content", "") ?: ""
-                    if (delta.isNotEmpty()) {
-                        full.append(delta)
-                        onToken(delta)
-                    }
-                } catch (_: Exception) { }
+        val cancelHandle = scope.coroutineContext[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) {
+                try { conn.disconnect() } catch (_: Exception) { }
             }
         }
-        conn.disconnect()
-        return full.toString()
+
+        try {
+            val messagesJson = JSONArray().apply {
+                put(JSONObject().put("role", "system").put("content", SYSTEM_PROMPT))
+                history.filter { it.content.isNotBlank() }.forEach {
+                    put(JSONObject().put("role", it.role).put("content", it.content))
+                }
+            }
+
+            val payload = JSONObject()
+                .put("model", p.model)
+                .put("stream", true)
+                .put("messages", messagesJson)
+
+            conn.outputStream.use { it.write(payload.toString().toByteArray()) }
+
+            if (conn.responseCode !in 200..299) {
+                val err = conn.errorStream?.bufferedReader()?.readText() ?: "HTTP ${conn.responseCode}"
+                throw RuntimeException("HTTP ${conn.responseCode}: $err")
+            }
+
+            val full = StringBuilder()
+            BufferedReader(InputStreamReader(conn.inputStream)).use { reader ->
+                var line: String?
+                while (scope.isActive && reader.readLine().also { line = it } != null) {
+                    val l = line ?: continue
+                    if (!l.startsWith("data: ")) continue
+                    val data = l.removePrefix("data: ").trim()
+                    if (data.isEmpty() || data == "[DONE]") continue
+                    try {
+                        val delta = JSONObject(data)
+                            .optJSONArray("choices")?.optJSONObject(0)
+                            ?.optJSONObject("delta")?.optString("content", "") ?: ""
+                        if (delta.isNotEmpty()) {
+                            full.append(delta)
+                            onToken(delta)
+                        }
+                    } catch (_: Exception) { }
+                }
+            }
+            return full.toString()
+        } finally {
+            cancelHandle?.dispose()
+            try { conn.disconnect() } catch (_: Exception) { }
+        }
     }
 }
