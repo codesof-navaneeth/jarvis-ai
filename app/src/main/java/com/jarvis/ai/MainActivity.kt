@@ -84,10 +84,10 @@ fun JarvisApp() {
 
         val pool = buildList {
             if (groqKey.isNotBlank()) add(
-                ProviderConfig("groq", "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)", groqKey.trim(), "openai/gpt-oss-20b")
+                ProviderConfig("groq", "https://api.groq.com/openai/v1/chat/completions", groqKey.trim(), "openai/gpt-oss-20b")
             )
             if (openRouterKey.isNotBlank()) add(
-                ProviderConfig("openrouter", "[https://openrouter.ai/api/v1/chat/completions](https://openrouter.ai/api/v1/chat/completions)", openRouterKey.trim(), "openrouter/free")
+                ProviderConfig("openrouter", "https://openrouter.ai/api/v1/chat/completions", openRouterKey.trim(), "openrouter/free")
             )
         }
 
