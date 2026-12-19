@@ -26,10 +26,15 @@ object ChatStorage {
                 val msgsArr = obj.optJSONArray("messages") ?: JSONArray()
                 val msgs = List(msgsArr.length()) { j ->
                     val m = msgsArr.getJSONObject(j)
+                    val actArr = m.optJSONArray("actions")
+                    val acts = if (actArr != null) {
+                        List(actArr.length()) { k -> actArr.optString(k, "") }.filter { it.isNotBlank() }
+                    } else emptyList()
                     ChatMsg(
                         role = m.optString("role", "user"),
                         content = m.optString("content", ""),
-                        provider = m.optString("provider", "").ifBlank { null }
+                        provider = m.optString("provider", "").ifBlank { null },
+                        actions = acts
                     )
                 }
                 ChatSession(
@@ -50,11 +55,14 @@ object ChatStorage {
             sessions.sortedByDescending { it.updatedAt }.take(40).forEach { s ->
                 val msgsArr = JSONArray()
                 s.messages.forEach { m ->
+                    val actArr = JSONArray()
+                    m.actions.forEach { actArr.put(it) }
                     msgsArr.put(
                         JSONObject()
                             .put("role", m.role)
                             .put("content", m.content)
                             .put("provider", m.provider ?: "")
+                            .put("actions", actArr)
                     )
                 }
                 arr.put(

@@ -9,7 +9,12 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.atomic.AtomicInteger
 
-data class ChatMsg(val role: String, val content: String, val provider: String? = null)
+data class ChatMsg(
+    val role: String,
+    val content: String,
+    val provider: String? = null,
+    val actions: List<String> = emptyList()
+)
 
 data class ProviderConfig(
     val name: String,
@@ -19,8 +24,21 @@ data class ProviderConfig(
 )
 
 object HedgingEngine {
-    private const val SYSTEM_PROMPT =
-        "You are J.A.R.V.I.S., a sharp, concise, loyal personal AI assistant. Keep replies clear and practical."
+    private val SYSTEM_PROMPT = """
+        You are J.A.R.V.I.S., a sharp, concise, loyal personal Android AI assistant. Keep replies clear and practical.
+
+        You can control the user's phone by appending one or more action tags at the very end of your reply. ONLY emit a tag when the user asks you to perform that action:
+        - Open an app: [ACTION: OPEN_APP | App Name]
+        - Set an alarm (24-hour HH:MM): [ACTION: SET_ALARM | HH:MM | Optional Label]
+        - Set a timer (total seconds): [ACTION: SET_TIMER | seconds | Optional Label]
+        - Toggle flashlight: [ACTION: FLASHLIGHT | on] or [ACTION: FLASHLIGHT | off]
+        - Open a website: [ACTION: OPEN_URL | example.com]
+        - Search the web: [ACTION: SEARCH_WEB | search query]
+        - Search/play on YouTube: [ACTION: SEARCH_YOUTUBE | video or song name]
+        - Check battery level: [ACTION: BATTERY]
+
+        If the user asks for an unsupported action (like sending a WhatsApp message, making a call, or changing Wi-Fi), politely explain you cannot do that yet and do NOT emit a tag.
+    """.trimIndent()
 
     suspend fun streamChat(
         providers: List<ProviderConfig>,

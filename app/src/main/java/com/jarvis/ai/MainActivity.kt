@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -149,12 +150,15 @@ fun JarvisApp() {
         if (prompt.isEmpty() || isStreaming) return
         inputText = ""
 
+        val groqUrl = "https://" + "api.groq.com/openai/v1/chat/completions"
+        val orUrl = "https://" + "openrouter.ai/api/v1/chat/completions"
+
         val pool = buildList {
             if (groqKey.isNotBlank()) add(
-                ProviderConfig("groq", "https://api.groq.com/openai/v1/chat/completions", groqKey.trim(), "llama-3.3-70b-versatile")
+                ProviderConfig("groq", groqUrl, groqKey.trim(), "llama-3.3-70b-versatile")
             )
             if (openRouterKey.isNotBlank()) add(
-                ProviderConfig("openrouter", "https://openrouter.ai/api/v1/chat/completions", openRouterKey.trim(), "openrouter/free")
+                ProviderConfig("openrouter", orUrl, openRouterKey.trim(), "openrouter/free")
             )
         }
 
@@ -176,15 +180,18 @@ fun JarvisApp() {
                 ) { token ->
                     if (streamGeneration != myGen) return@streamChat
                     streamed += token
+                    val visible = ActionEngine.stripPartialTags(streamed)
                     launch(Dispatchers.Main) {
                         if (streamGeneration == myGen && replyIdx < messages.size) {
-                            messages[replyIdx] = ChatMsg("assistant", streamed)
+                            messages[replyIdx] = ChatMsg("assistant", visible)
                         }
                     }
                 }
                 withContext(Dispatchers.Main) {
                     if (streamGeneration == myGen && replyIdx < messages.size) {
-                        messages[replyIdx] = ChatMsg("assistant", finalText, winner)
+                        val actionResult = ActionEngine.parseAndExecute(context, finalText)
+                        val display = actionResult.cleanedText.ifBlank { "Done." }
+                        messages[replyIdx] = ChatMsg("assistant", display, winner, actionResult.executed)
                         persistCurrentChat()
                     }
                 }
@@ -255,9 +262,9 @@ fun JarvisApp() {
                             letterSpacing = 1.2.sp
                         )
                         Text(
-                            text = if (groqKey.isNotBlank() && openRouterKey.isNotBlank()) "Groq • OpenRouter Failover"
-                            else if (groqKey.isNotBlank()) "Groq Active"
-                            else if (openRouterKey.isNotBlank()) "OpenRouter Active"
+                            text = if (groqKey.isNotBlank() && openRouterKey.isNotBlank()) "v0.4 • Actions Enabled"
+                            else if (groqKey.isNotBlank()) "Groq • Actions Enabled"
+                            else if (openRouterKey.isNotBlank()) "OpenRouter • Actions Enabled"
                             else "Add API keys to start",
                             color = TextMuted,
                             fontSize = 11.sp
@@ -341,7 +348,7 @@ fun JarvisApp() {
                         value = inputText,
                         onValueChange = { inputText = it },
                         placeholder = {
-                            Text("Message J.A.R.V.I.S...", color = TextMuted, fontSize = 15.sp)
+                            Text("Ask or command J.A.R.V.I.S...", color = TextMuted, fontSize = 15.sp)
                         },
                         colors = TextFieldDefaults.colors(
                             focusedContainerColor = Color.Transparent,
@@ -619,6 +626,36 @@ private fun AssistantMessageRow(msg: ChatMsg) {
                 MarkdownText(markdown = msg.content, textColor = TextPrimary)
             }
 
+            if (msg.actions.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    msg.actions.forEach { action ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFF7C9CFF).copy(alpha = 0.12f))
+                                .border(1.dp, Color(0xFF7C9CFF).copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Bolt,
+                                contentDescription = null,
+                                tint = Color(0xFF5EEAD4),
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = action,
+                                color = Color(0xFFE2E8F0),
+                                fontSize = 12.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+                }
+            }
+
             if (msg.provider != null) {
                 Spacer(Modifier.height(10.dp))
                 Row(
@@ -670,9 +707,9 @@ private fun EmptyWelcomeState(
     modifier: Modifier = Modifier
 ) {
     val suggestions = listOf(
-        "Introduce yourself",
-        "Explain Kotlin coroutines simply",
-        "Draft a quick study plan for today"
+        "Check my battery",
+        "Set a 5 minute timer",
+        "Open YouTube"
     )
 
     Column(
@@ -703,7 +740,7 @@ private fun EmptyWelcomeState(
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "Multi-provider hedged intelligence ready on standby.",
+            text = "Device automation & hedged intelligence ready.",
             color = TextMuted,
             fontSize = 13.sp
         )
