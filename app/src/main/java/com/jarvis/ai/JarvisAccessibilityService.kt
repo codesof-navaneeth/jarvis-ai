@@ -1,15 +1,19 @@
 package com.jarvis.ai
 
 import android.accessibilityservice.AccessibilityService
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Toast
 import java.util.ArrayDeque
 
 class JarvisAccessibilityService : AccessibilityService() {
 
     private val handler = Handler(Looper.getMainLooper())
+    private var lastSeenPkgs: String = "none"
+
     private val pollRunnable = object : Runnable {
         override fun run() {
             if (System.currentTimeMillis() < pendingExpiryMs) {
@@ -17,6 +21,8 @@ class JarvisAccessibilityService : AccessibilityService() {
                     handler.postDelayed(this, 600)
                 }
             } else {
+                val target = pendingTargetPkg ?: "any"
+                showToast("Auto-play timed out (wanted: $target | saw: $lastSeenPkgs)")
                 clearPending()
             }
         }
@@ -46,13 +52,48 @@ class JarvisAccessibilityService : AccessibilityService() {
     }
 
     private fun startPolling() {
+        lastSeenPkgs = "none"
         handler.removeCallbacks(pollRunnable)
-        handler.postDelayed(pollRunnable, 400)
+        handler.postDelayed(pollRunnable, 500)
+    }
+
+    private fun showToast(msg: String) {
+        handler.post {
+            Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun getAllWindowRoots(): List<AccessibilityNodeInfo> {
+        val roots = mutableListOf<AccessibilityNodeInfo>()
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val allDisplays = windowsOnAllDisplays
+                for (i in 0 until allDisplays.size()) {
+                    allDisplays.valueAt(i)?.forEach { w ->
+                        w.root?.let { roots.add(it) }
+                    }
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                windows?.forEach { w ->
+                    w.root?.let { roots.add(it) }
+                }
+            }
+        } catch (_: Exception) { }
+
+        rootInActiveWindow?.let { active ->
+            if (roots.none { it.windowId == active.windowId }) {
+                roots.add(active)
+            }
+        }
+        return roots
     }
 
     private fun tryFulfillPending(): Boolean {
         val now = System.currentTimeMillis()
         if (now >= pendingExpiryMs) {
+            val target = pendingTargetPkg ?: "any"
+            showToast("Auto-play timed out (wanted: $target | saw: $lastSeenPkgs)")
             clearPending()
             return true
         }
@@ -61,15 +102,9 @@ class JarvisAccessibilityService : AccessibilityService() {
         val query = pendingQuery?.trim()?.lowercase()
         val elapsed = now - pendingStartMs
 
-        val roots = mutableListOf<AccessibilityNodeInfo>()
-        try {
-            windows?.forEach { w ->
-                w.root?.let { roots.add(it) }
-            }
-        } catch (_: Exception) { }
-        rootInActiveWindow?.let { active ->
-            if (roots.none { it.windowId == active.windowId }) roots.add(active)
-        }
+        val roots = getAllWindowRoots()
+        val seen = roots.mapNotNull { it.packageName?.toString()?.substringAfterLast(".") }.distinct()
+        if (seen.isNotEmpty()) lastSeenPkgs = seen.joinToString(",")
 
         val matchingRoots = if (targetPkg != null) {
             roots.filter { it.packageName?.toString() == targetPkg }
@@ -79,7 +114,7 @@ class JarvisAccessibilityService : AccessibilityService() {
 
         if (matchingRoots.isEmpty()) return false
 
-        // 1. If we're only resuming (no query) and a Pause button is already visible, it's already playing.
+        // 1. If resuming (no query) and Pause is already visible, it's already playing.
         if (query.isNullOrEmpty() && elapsed > 1200) {
             for (root in matchingRoots) {
                 if (findNode(root) { isPauseButton(it) } != null) {
@@ -89,27 +124,31 @@ class JarvisAccessibilityService : AccessibilityService() {
             }
         }
 
-        // 2. Look for a Play button (works for Apple Music, Spotify, YouTube Music, YouTube)
+        // 2. Look for a Play button
         for (root in matchingRoots) {
             val playNode = findNode(root) { isPlayButton(it) }
             if (playNode != null && clickNodeOrParent(playNode)) {
+                showToast("JARVIS: Tapped Play")
                 clearPending()
                 return true
             }
         }
 
-        // 3. If searching for a specific song/video and no Play button appeared yet, tap the first matching result
+        // 3. If searching for a specific song/video, tap the first matching result
         if (!query.isNullOrEmpty() && elapsed > 1800) {
-            val keywords = query.split(" ").filter { it.length >= 2 }
+            val keywords = query.split(Regex("\\s+")).filter { it.length >= 3 }
             for (root in matchingRoots) {
                 val resultNode = findNode(root) { node ->
-                    if (node.className?.toString()?.contains("EditText") == true) return@findNode false
+                    val cls = node.className?.toString().orEmpty()
+                    if (cls.contains("EditText")) return@findNode false
                     val text = "${node.text ?: ""} ${node.contentDescription ?: ""}".lowercase()
-                    if (text.isBlank() || text.length < 3) return@findNode false
-                    val matchesQuery = keywords.isNotEmpty() && keywords.all { text.contains(it) }
-                    matchesQuery && hasClickableParent(node)
+                    if (text.isBlank() || text.length < 4) return@findNode false
+                    val matchedCount = keywords.count { text.contains(it) }
+                    val enoughMatch = if (keywords.size <= 1) matchedCount == 1 else matchedCount >= 2 || matchedCount * 2 >= keywords.size
+                    enoughMatch && hasClickableParent(node)
                 }
                 if (resultNode != null && clickNodeOrParent(resultNode)) {
+                    showToast("JARVIS: Tapped result")
                     clearPending()
                     return true
                 }
@@ -124,12 +163,17 @@ class JarvisAccessibilityService : AccessibilityService() {
         val text = node.text?.toString()?.trim()?.lowercase().orEmpty()
         val id = node.viewIdResourceName?.lowercase().orEmpty()
 
+        if (desc.contains("pause") || text.contains("pause") ||
+            desc.contains("playlist") || text.contains("playlist") ||
+            desc.contains("play next") || text.contains("play next")
+        ) {
+            return false
+        }
+
         val exactMatches = setOf("play", "play video", "play song", "play audio", "resume", "play/pause")
         if (desc in exactMatches || text in exactMatches) return true
 
-        if ((id.contains("play_pause") || id.contains("play_button")) &&
-            !desc.contains("pause") && !text.contains("pause")
-        ) {
+        if (id.contains("play_pause") || id.contains("play_button") || id.contains("player_control_play")) {
             return true
         }
         return false
@@ -148,7 +192,7 @@ class JarvisAccessibilityService : AccessibilityService() {
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
         var visited = 0
-        while (queue.isNotEmpty() && visited < 400) {
+        while (queue.isNotEmpty() && visited < 1500) {
             val current = queue.removeFirst()
             visited++
             if (predicate(current)) return current
@@ -159,11 +203,16 @@ class JarvisAccessibilityService : AccessibilityService() {
         return null
     }
 
+    private fun isNodeClickable(node: AccessibilityNodeInfo): Boolean {
+        if (node.isClickable) return true
+        return node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }
+    }
+
     private fun hasClickableParent(node: AccessibilityNodeInfo): Boolean {
         var cur: AccessibilityNodeInfo? = node
         var depth = 0
-        while (cur != null && depth < 6) {
-            if (cur.isClickable) return true
+        while (cur != null && depth < 8) {
+            if (isNodeClickable(cur)) return true
             cur = cur.parent
             depth++
         }
@@ -173,9 +222,9 @@ class JarvisAccessibilityService : AccessibilityService() {
     private fun clickNodeOrParent(node: AccessibilityNodeInfo): Boolean {
         var cur: AccessibilityNodeInfo? = node
         var depth = 0
-        while (cur != null && depth < 6) {
-            if (cur.isClickable && cur.isEnabled) {
-                return cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        while (cur != null && depth < 8) {
+            if (isNodeClickable(cur) && cur.isEnabled) {
+                if (cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
             }
             cur = cur.parent
             depth++
