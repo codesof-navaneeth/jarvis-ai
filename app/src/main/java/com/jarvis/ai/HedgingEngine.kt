@@ -34,7 +34,9 @@ object HedgingEngine {
         - Toggle flashlight: [ACTION: FLASHLIGHT | on] or [ACTION: FLASHLIGHT | off]
         - Open a website: [ACTION: OPEN_URL | example.com]
         - Search the web: [ACTION: SEARCH_WEB | search query]
-        - Search/play on YouTube: [ACTION: SEARCH_YOUTUBE | video or song name]
+        - Search videos on YouTube: [ACTION: SEARCH_YOUTUBE | video name]
+        - Play a song/artist/genre in music app: [ACTION: PLAY_MUSIC | song or artist name]
+        - Control currently playing media: [ACTION: MEDIA_CONTROL | play], [ACTION: MEDIA_CONTROL | pause], [ACTION: MEDIA_CONTROL | next], [ACTION: MEDIA_CONTROL | previous], or [ACTION: MEDIA_CONTROL | toggle]
         - Check battery level: [ACTION: BATTERY]
 
         Never combine OPEN_APP or OPEN_URL with SEARCH_YOUTUBE or SEARCH_WEB for the same request; emit only the single SEARCH tag.
@@ -44,7 +46,7 @@ object HedgingEngine {
     suspend fun streamChat(
         providers: List<ProviderConfig>,
         history: List<ChatMsg>,
-        staggerMs: Long = 4000L,
+        staggerMs: Long = 1500L,
         onToken: (String) -> Unit
     ): Pair<String, String> = coroutineScope {
         require(providers.isNotEmpty()) { "Add at least one API key in Keys." }
@@ -70,7 +72,9 @@ object HedgingEngine {
                         throw RuntimeException("Empty response")
                     }
                     if (winnerIndex.get() == idx && !resultDeferred.isCompleted) {
-                        resultDeferred.complete(fullText to p.name)
+                        val errHint = synchronized(errors) { errors.firstOrNull()?.take(36) }
+                        val tag = if (errHint != null) "${p.name} ($errHint)" else p.name
+                        resultDeferred.complete(fullText to tag)
                     }
                 } catch (e: CancellationException) {
                     throw e

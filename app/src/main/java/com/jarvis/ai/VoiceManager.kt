@@ -22,15 +22,37 @@ class VoiceManager(
     private var isListening = false
 
     init {
-        tts = TextToSpeech(context) { status ->
+        val listener = TextToSpeech.OnInitListener { status ->
             if (status == TextToSpeech.SUCCESS) {
-                val res = tts?.setLanguage(Locale.getDefault())
-                if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
-                    tts?.setLanguage(Locale.US)
+                val engine = tts ?: return@OnInitListener
+                val voices = engine.voices.orEmpty().filter { !it.isNetworkConnectionRequired || true }
+                val preferred = voices
+                    .filter { it.locale.language == "en" && !it.features.contains("notInstalled") }
+                    .sortedWith(
+                        compareByDescending<android.speech.tts.Voice> { it.quality }
+                            .thenByDescending { it.locale.country == "GB" }
+                            .thenByDescending { it.locale.country == "US" }
+                            .thenByDescending { it.isNetworkConnectionRequired }
+                    )
+                    .firstOrNull()
+
+                if (preferred != null) {
+                    engine.voice = preferred
+                } else {
+                    val res = engine.setLanguage(Locale.UK)
+                    if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+                        engine.setLanguage(Locale.US)
+                    }
                 }
-                tts?.setSpeechRate(1.05f)
+                engine.setPitch(0.95f)
+                engine.setSpeechRate(1.02f)
                 ttsReady = true
             }
+        }
+        tts = try {
+            TextToSpeech(context, listener, "com.google.android.tts")
+        } catch (_: Exception) {
+            TextToSpeech(context, listener)
         }
     }
 

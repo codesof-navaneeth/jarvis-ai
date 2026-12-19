@@ -9,7 +9,11 @@ import android.hardware.camera2.CameraManager
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
+import android.app.SearchManager
+import android.media.AudioManager
 import android.provider.AlarmClock
+import android.provider.MediaStore
+import android.view.KeyEvent
 import java.net.URLEncoder
 
 data class ActionResult(
@@ -48,6 +52,8 @@ object ActionEngine {
                     "SEARCH_WEB" -> searchWeb(context, arg1)
                     "SEARCH_YOUTUBE" -> searchYouTube(context, arg1)
                     "BATTERY" -> getBatteryStatus(context)
+                    "MEDIA_CONTROL" -> mediaControl(context, arg1)
+                    "PLAY_MUSIC" -> playMusic(context, arg1)
                     else -> "Unknown action: $type"
                 }
             } catch (e: Exception) {
@@ -185,6 +191,38 @@ object ActionEngine {
             "Battery: $pct%${if (charging) " (Charging)" else ""}"
         } else {
             "Battery status unavailable"
+        }
+    }
+
+    private fun mediaControl(context: Context, command: String): String {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val keyCode = when (command.trim().lowercase()) {
+            "play", "resume", "start" -> KeyEvent.KEYCODE_MEDIA_PLAY
+            "pause", "stop" -> KeyEvent.KEYCODE_MEDIA_PAUSE
+            "next", "skip", "forward" -> KeyEvent.KEYCODE_MEDIA_NEXT
+            "previous", "prev", "back" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            "toggle" -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+            else -> return "Unknown media command: $command"
+        }
+        val now = android.os.SystemClock.uptimeMillis()
+        am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+        am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
+        return "Media: ${command.trim().uppercase()}"
+    }
+
+    private fun playMusic(context: Context, query: String): String {
+        val q = query.trim()
+        if (q.isEmpty()) return mediaControl(context, "play")
+        val intent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+            putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+            putExtra(SearchManager.QUERY, q)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            context.startActivity(intent)
+            "Playing: $q"
+        } catch (_: Exception) {
+            searchYouTube(context, q)
         }
     }
 }

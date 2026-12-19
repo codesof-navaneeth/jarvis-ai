@@ -301,7 +301,7 @@ fun JarvisApp() {
                             letterSpacing = 1.2.sp
                         )
                         Text(
-                            text = if (groqKey.isNotBlank() && openRouterKey.isNotBlank()) "v0.4 • Actions Enabled"
+                            text = if (groqKey.isNotBlank() && openRouterKey.isNotBlank()) "v0.5 • Voice & Actions"
                             else if (groqKey.isNotBlank()) "Groq • Actions Enabled"
                             else if (openRouterKey.isNotBlank()) "OpenRouter • Actions Enabled"
                             else "Add API keys to start",
