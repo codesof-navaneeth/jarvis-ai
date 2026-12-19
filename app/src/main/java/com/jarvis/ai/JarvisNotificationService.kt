@@ -94,6 +94,25 @@ class JarvisNotificationService : NotificationListenerService() {
             }
         }
 
+        fun playFromSearch(context: Context, query: String, targetPackage: String? = null): Boolean {
+            if (!isEnabled(context)) return false
+            return try {
+                val msm = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+                val cn = ComponentName(context, JarvisNotificationService::class.java)
+                val controllers = msm.getActiveSessions(cn)
+                val target = if (targetPackage != null) {
+                    controllers.firstOrNull { it.packageName == targetPackage }
+                } else {
+                    controllers.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
+                        ?: controllers.firstOrNull()
+                } ?: return false
+                target.transportControls.playFromSearch(query, null)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
         fun getRecentNotifications(limit: Int = 6): List<String> {
             val svc = instance ?: return emptyList()
             return try {

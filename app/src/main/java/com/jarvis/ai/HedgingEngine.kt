@@ -37,7 +37,7 @@ object HedgingEngine {
         - Search videos on YouTube (results page): [ACTION: SEARCH_YOUTUBE | video name]
         - Play a specific YouTube video directly: [ACTION: PLAY_YOUTUBE | video or song name]
         - Open Notification Access settings (if user asks to read notifications/now playing and access is NOT enabled): [ACTION: OPEN_NOTIF_SETTINGS]
-        - Play a song/artist/genre in music app: [ACTION: PLAY_MUSIC | song or artist name]
+        - Play a song/artist/genre in music app: [ACTION: PLAY_MUSIC | song or artist name | Optional App Name like Apple Music or Spotify]. If the user just says 'play music' with no song, do NOT ask what song—immediately emit [ACTION: MEDIA_CONTROL | play] (or [ACTION: PLAY_MUSIC | | Apple Music] if they named an app).
         - Control currently playing media: [ACTION: MEDIA_CONTROL | play], [ACTION: MEDIA_CONTROL | pause], [ACTION: MEDIA_CONTROL | next], [ACTION: MEDIA_CONTROL | previous], or [ACTION: MEDIA_CONTROL | toggle]
         - Check battery level: [ACTION: BATTERY]
 

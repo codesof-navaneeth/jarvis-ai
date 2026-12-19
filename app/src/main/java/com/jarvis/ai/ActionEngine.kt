@@ -58,7 +58,7 @@ object ActionEngine {
                     "SEARCH_YOUTUBE" -> searchYouTube(context, arg1)
                     "BATTERY" -> getBatteryStatus(context)
                     "MEDIA_CONTROL" -> mediaControl(context, arg1)
-                    "PLAY_MUSIC" -> playMusic(context, arg1)
+                    "PLAY_MUSIC" -> playMusic(context, arg1, arg2)
                     "PLAY_YOUTUBE" -> playYouTube(context, arg1)
                     "OPEN_NOTIF_SETTINGS" -> openNotificationSettings(context)
                     else -> "Unknown action: $type"
@@ -218,19 +218,69 @@ object ActionEngine {
         return "Media: ${command.trim().uppercase()}"
     }
 
-    private fun playMusic(context: Context, query: String): String {
+    private fun resolveMusicPackage(appHint: String): String? {
+        val h = appHint.trim().lowercase()
+        return when {
+            h.contains("apple") -> "com.apple.android.music"
+            h.contains("spotify") -> "com.spotify.music"
+            h.contains("youtube music") || h.contains("yt music") -> "com.google.android.apps.youtube.music"
+            h.contains("youtube") -> "com.google.android.youtube"
+            else -> null
+        }
+    }
+
+    private fun playMusic(context: Context, query: String, appHint: String = ""): String {
         val q = query.trim()
-        if (q.isEmpty()) return mediaControl(context, "play")
+        val pkg = resolveMusicPackage(appHint)
+
+        // Resume immediately if no specific song was requested
+        if (q.isEmpty()) {
+            if (pkg != null) {
+                val launch = context.packageManager.getLaunchIntentForPackage(pkg)
+                if (launch != null) {
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(launch)
+                    Handler(Looper.getMainLooper()).postDelayed({
+                        mediaControl(context, "play")
+                    }, 1500)
+                    return "Resuming ${appHint.ifBlank { "music" }}"
+                }
+            }
+            return mediaControl(context, "play")
+        }
+
+        // Try direct MediaController search-and-play if a session is active
+        if (JarvisNotificationService.playFromSearch(context, q, pkg)) {
+            return "Playing: $q${if (appHint.isNotBlank()) " ($appHint)" else ""}"
+        }
+
+        // Fallback to MEDIA_PLAY_FROM_SEARCH intent with audio focus
         val intent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
-            putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+            putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/audio")
             putExtra(SearchManager.QUERY, q)
+            if (pkg != null) setPackage(pkg)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return try {
             context.startActivity(intent)
-            "Playing: $q"
+            "Playing: $q${if (appHint.isNotBlank()) " ($appHint)" else ""}"
         } catch (_: Exception) {
-            searchYouTube(context, q)
+            if (pkg != null) {
+                // Retry without package lock
+                val generic = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+                    putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/audio")
+                    putExtra(SearchManager.QUERY, q)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                try {
+                    context.startActivity(generic)
+                    "Playing: $q"
+                } catch (_: Exception) {
+                    playYouTube(context, q)
+                }
+            } else {
+                playYouTube(context, q)
+            }
         }
     }
 
@@ -243,25 +293,48 @@ object ActionEngine {
                 val encoded = URLEncoder.encode(q, "UTF-8")
                 val searchUrl = "https://" + "www.youtube.com/results?search_query=$encoded"
                 val conn = (URL(searchUrl).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 4000
-                    readTimeout = 4000
-                    setRequestProperty("User-Agent", "Mozilla/5.0")
+                    connectTimeout = 5000
+                    readTimeout = 5000
+                    setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+                    setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+                    setRequestProperty("Cookie", "SOCS=CAI")
                 }
                 val html = conn.inputStream.bufferedReader().use { it.readText() }
                 conn.disconnect()
-                videoId = Regex("\"videoId\":\"([a-zA-Z0-9_-]{11})\"").find(html)?.groupValues?.get(1)
+                videoId = Regex("\"videoRenderer\":\{\"videoId\":\"([a-zA-Z0-9_-]{11})\"").find(html)?.groupValues?.get(1)
+                    ?: Regex("\"videoId\":\"([a-zA-Z0-9_-]{11})\"").find(html)?.groupValues?.get(1)
             } catch (_: Exception) { }
 
             Handler(Looper.getMainLooper()).post {
-                val targetUrl = if (videoId != null) {
-                    "https://" + "www.youtube.com/watch?v=$videoId"
-                } else {
-                    "https://" + "www.youtube.com/results?search_query=${URLEncoder.encode(q, "UTF-8")}"
+                val launched = if (videoId != null) {
+                    try {
+                        val appIntent = Intent(Intent.ACTION_VIEW, Uri.parse("vnd.youtube:$videoId")).apply {
+                            setPackage("com.google.android.youtube")
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(appIntent)
+                        true
+                    } catch (_: Exception) {
+                        val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://" + "www.youtube.com/watch?v=$videoId")).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(webIntent)
+                        true
+                    }
+                } else false
+
+                if (!launched) {
+                    try {
+                        val playIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+                            setPackage("com.google.android.youtube")
+                            putExtra(SearchManager.QUERY, q)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(playIntent)
+                    } catch (_: Exception) {
+                        searchYouTube(context, q)
+                    }
                 }
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(intent)
             }
         }.start()
         return "Playing YouTube: $q"
