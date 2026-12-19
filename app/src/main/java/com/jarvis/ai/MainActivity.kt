@@ -24,7 +24,16 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Key
+import android.Manifest
+import android.content.pm.PackageManager
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -94,6 +103,30 @@ fun JarvisApp() {
     var isStreaming by remember { mutableStateOf(false) }
     var activeJob by remember { mutableStateOf<Job?>(null) }
     var streamGeneration by remember { mutableStateOf(0) }
+    var isListening by remember { mutableStateOf(false) }
+    var ttsEnabled by remember { mutableStateOf(true) }
+    val onVoiceFinal = remember { mutableStateOf<(String) -> Unit>({}) }
+
+    val voiceManager = remember {
+        VoiceManager(
+            context = context,
+            onPartial = { inputText = it },
+            onFinal = { spoken -> onVoiceFinal.value(spoken) },
+            onListeningChanged = { isListening = it },
+            onError = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
+        )
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { voiceManager.destroy() }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) voiceManager.startListening()
+        else Toast.makeText(context, "Microphone permission required for Voice Mode", Toast.LENGTH_SHORT).show()
+    }
 
     fun persistCurrentChat() {
         val snapshot = messages.toList()
@@ -116,6 +149,7 @@ fun JarvisApp() {
         activeJob?.cancel()
         activeJob = null
         isStreaming = false
+        voiceManager.stopSpeaking()
     }
 
     fun startNewChat() {
@@ -148,6 +182,8 @@ fun JarvisApp() {
     fun sendMessage(rawPrompt: String) {
         val prompt = rawPrompt.trim()
         if (prompt.isEmpty() || isStreaming) return
+        voiceManager.stopSpeaking()
+        if (isListening) voiceManager.stopListening()
         inputText = ""
 
         val groqUrl = "https://" + "api.groq.com/openai/v1/chat/completions"
@@ -192,6 +228,7 @@ fun JarvisApp() {
                         val actionResult = ActionEngine.parseAndExecute(context, finalText)
                         val display = actionResult.cleanedText.ifBlank { "Done." }
                         messages[replyIdx] = ChatMsg("assistant", display, winner, actionResult.executed)
+                        if (ttsEnabled) voiceManager.speak(display)
                         persistCurrentChat()
                     }
                 }
@@ -219,6 +256,8 @@ fun JarvisApp() {
             }
         }
     }
+
+    SideEffect { onVoiceFinal.value = { sendMessage(it) } }
 
     Box(
         modifier = Modifier
@@ -273,6 +312,14 @@ fun JarvisApp() {
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HeaderIconButton(
+                        icon = if (ttsEnabled) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
+                        label = if (ttsEnabled) "Voice" else "Muted",
+                        onClick = {
+                            ttsEnabled = !ttsEnabled
+                            if (!ttsEnabled) voiceManager.stopSpeaking()
+                        }
+                    )
                     HeaderIconButton(
                         icon = Icons.Rounded.History,
                         label = "Chats",
@@ -362,6 +409,43 @@ fun JarvisApp() {
                         modifier = Modifier.weight(1f),
                         maxLines = 5
                     )
+
+                    Spacer(Modifier.width(6.dp))
+
+                    Box(
+                        modifier = Modifier
+                            .padding(bottom = 4.dp)
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (isListening) Color(0xFFEF4444).copy(alpha = 0.25f)
+                                else Color.White.copy(alpha = 0.06f)
+                            )
+                            .border(
+                                1.dp,
+                                if (isListening) Color(0xFFEF4444) else Color.Transparent,
+                                CircleShape
+                            )
+                            .clickable(enabled = !isStreaming) {
+                                if (isListening) {
+                                    voiceManager.stopListening()
+                                } else {
+                                    val granted = ContextCompat.checkSelfPermission(
+                                        context, Manifest.permission.RECORD_AUDIO
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (granted) voiceManager.startListening()
+                                    else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Mic,
+                            contentDescription = "Voice input",
+                            tint = if (isListening) Color(0xFFF87171) else TextPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
 
                     Spacer(Modifier.width(6.dp))
 
