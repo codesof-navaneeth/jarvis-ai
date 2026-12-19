@@ -21,11 +21,15 @@ jobs:
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE }}
         run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            mkdir -p ~/.android
-            echo "$KEYSTORE_B64" | base64 --decode > ~/.android/debug.keystore
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "ERROR: ANDROID_DEBUG_KEYSTORE secret is missing or empty!"
+            exit 1
           fi
-
+          mkdir -p ~/.android
+          echo "$KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > ~/.android/debug.keystore
+          cp ~/.android/debug.keystore app/debug.keystore
+          echo "Keystore restored. Fingerprint:"
+          keytool -list -keystore app/debug.keystore -storepass android -alias androiddebugkey | grep SHA-256 || true
       - name: Build Debug APK
         run: gradle assembleDebug
       - name: Upload JARVIS APK
