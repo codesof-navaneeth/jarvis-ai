@@ -37,6 +37,7 @@ object HedgingEngine {
         - Search/play on YouTube: [ACTION: SEARCH_YOUTUBE | video or song name]
         - Check battery level: [ACTION: BATTERY]
 
+        Never combine OPEN_APP or OPEN_URL with SEARCH_YOUTUBE or SEARCH_WEB for the same request; emit only the single SEARCH tag.
         If the user asks for an unsupported action (like sending a WhatsApp message, making a call, or changing Wi-Fi), politely explain you cannot do that yet and do NOT emit a tag.
     """.trimIndent()
 
@@ -123,7 +124,8 @@ object HedgingEngine {
 
         try {
             val messagesJson = JSONArray().apply {
-                put(JSONObject().put("role", "system").put("content", SYSTEM_PROMPT))
+                val now = java.time.ZonedDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("EEEE, MMM d, yyyy, h:mm a z"))
+                put(JSONObject().put("role", "system").put("content", "$SYSTEM_PROMPT\n\nCurrent device date and time: $now."))
                 history.filter { it.content.isNotBlank() }.forEach {
                     put(JSONObject().put("role", it.role).put("content", it.content))
                 }
