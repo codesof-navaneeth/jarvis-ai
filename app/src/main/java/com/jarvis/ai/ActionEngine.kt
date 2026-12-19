@@ -61,6 +61,7 @@ object ActionEngine {
                     "PLAY_MUSIC" -> playMusic(context, arg1, arg2)
                     "PLAY_YOUTUBE" -> playYouTube(context, arg1)
                     "OPEN_NOTIF_SETTINGS" -> openNotificationSettings(context)
+                    "OPEN_ACCESSIBILITY_SETTINGS" -> openAccessibilitySettings(context)
                     else -> "Unknown action: $type"
                 }
             } catch (e: Exception) {
@@ -232,6 +233,7 @@ object ActionEngine {
     private fun playMusic(context: Context, query: String, appHint: String = ""): String {
         val q = query.trim()
         val pkg = resolveMusicPackage(appHint)
+        JarvisAccessibilityService.requestAutoPlay(pkg, if (q.isEmpty()) null else q)
 
         // Resume immediately if no specific song was requested
         if (q.isEmpty()) {
@@ -287,6 +289,7 @@ object ActionEngine {
     private fun playYouTube(context: Context, query: String): String {
         val q = query.trim()
         if (q.isEmpty()) return openApp(context, "YouTube")
+        JarvisAccessibilityService.requestAutoPlay("com.google.android.youtube", q)
         Thread {
             var videoId: String? = null
             try {
@@ -346,5 +349,13 @@ object ActionEngine {
         }
         context.startActivity(intent)
         return "Opened Notification Access settings"
+    }
+
+    private fun openAccessibilitySettings(context: Context): String {
+        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        return "Opened Accessibility settings"
     }
 }
