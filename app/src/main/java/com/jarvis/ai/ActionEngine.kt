@@ -12,7 +12,12 @@ import android.os.Build
 import android.app.SearchManager
 import android.media.AudioManager
 import android.provider.AlarmClock
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
+import android.provider.Settings
+import java.net.HttpURLConnection
+import java.net.URL
 import android.view.KeyEvent
 import java.net.URLEncoder
 
@@ -54,6 +59,8 @@ object ActionEngine {
                     "BATTERY" -> getBatteryStatus(context)
                     "MEDIA_CONTROL" -> mediaControl(context, arg1)
                     "PLAY_MUSIC" -> playMusic(context, arg1)
+                    "PLAY_YOUTUBE" -> playYouTube(context, arg1)
+                    "OPEN_NOTIF_SETTINGS" -> openNotificationSettings(context)
                     else -> "Unknown action: $type"
                 }
             } catch (e: Exception) {
@@ -195,6 +202,7 @@ object ActionEngine {
     }
 
     private fun mediaControl(context: Context, command: String): String {
+        JarvisNotificationService.controlMedia(context, command)?.let { return it }
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val keyCode = when (command.trim().lowercase()) {
             "play", "resume", "start" -> KeyEvent.KEYCODE_MEDIA_PLAY
@@ -224,5 +232,46 @@ object ActionEngine {
         } catch (_: Exception) {
             searchYouTube(context, q)
         }
+    }
+
+    private fun playYouTube(context: Context, query: String): String {
+        val q = query.trim()
+        if (q.isEmpty()) return openApp(context, "YouTube")
+        Thread {
+            var videoId: String? = null
+            try {
+                val encoded = URLEncoder.encode(q, "UTF-8")
+                val searchUrl = "https://" + "www.youtube.com/results?search_query=$encoded"
+                val conn = (URL(searchUrl).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 4000
+                    readTimeout = 4000
+                    setRequestProperty("User-Agent", "Mozilla/5.0")
+                }
+                val html = conn.inputStream.bufferedReader().use { it.readText() }
+                conn.disconnect()
+                videoId = Regex("\"videoId\":\"([a-zA-Z0-9_-]{11})\"").find(html)?.groupValues?.get(1)
+            } catch (_: Exception) { }
+
+            Handler(Looper.getMainLooper()).post {
+                val targetUrl = if (videoId != null) {
+                    "https://" + "www.youtube.com/watch?v=$videoId"
+                } else {
+                    "https://" + "www.youtube.com/results?search_query=${URLEncoder.encode(q, "UTF-8")}"
+                }
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+            }
+        }.start()
+        return "Playing YouTube: $q"
+    }
+
+    private fun openNotificationSettings(context: Context): String {
+        val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        return "Opened Notification Access settings"
     }
 }

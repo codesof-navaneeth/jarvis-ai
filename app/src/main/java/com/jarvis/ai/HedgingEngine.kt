@@ -34,7 +34,9 @@ object HedgingEngine {
         - Toggle flashlight: [ACTION: FLASHLIGHT | on] or [ACTION: FLASHLIGHT | off]
         - Open a website: [ACTION: OPEN_URL | example.com]
         - Search the web: [ACTION: SEARCH_WEB | search query]
-        - Search videos on YouTube: [ACTION: SEARCH_YOUTUBE | video name]
+        - Search videos on YouTube (results page): [ACTION: SEARCH_YOUTUBE | video name]
+        - Play a specific YouTube video directly: [ACTION: PLAY_YOUTUBE | video or song name]
+        - Open Notification Access settings (if user asks to read notifications/now playing and access is NOT enabled): [ACTION: OPEN_NOTIF_SETTINGS]
         - Play a song/artist/genre in music app: [ACTION: PLAY_MUSIC | song or artist name]
         - Control currently playing media: [ACTION: MEDIA_CONTROL | play], [ACTION: MEDIA_CONTROL | pause], [ACTION: MEDIA_CONTROL | next], [ACTION: MEDIA_CONTROL | previous], or [ACTION: MEDIA_CONTROL | toggle]
         - Check battery level: [ACTION: BATTERY]
@@ -129,7 +131,7 @@ object HedgingEngine {
         try {
             val messagesJson = JSONArray().apply {
                 val now = java.time.ZonedDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("EEEE, MMM d, yyyy, h:mm a z"))
-                put(JSONObject().put("role", "system").put("content", "$SYSTEM_PROMPT\n\nCurrent device date and time: $now."))
+                put(JSONObject().put("role", "system").put("content", "$SYSTEM_PROMPT\n\nCurrent device date and time: $now.\n\n${JarvisNotificationService.getLiveContextSummary()}"))
                 history.filter { it.content.isNotBlank() }.forEach {
                     put(JSONObject().put("role", it.role).put("content", it.content))
                 }

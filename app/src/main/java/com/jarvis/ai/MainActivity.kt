@@ -191,7 +191,7 @@ fun JarvisApp() {
 
         val pool = buildList {
             if (groqKey.isNotBlank()) add(
-                ProviderConfig("groq", groqUrl, groqKey.trim(), "llama-3.3-70b-versatile")
+                ProviderConfig("groq", groqUrl, groqKey.trim(), "openai/gpt-oss-120b")
             )
             if (openRouterKey.isNotBlank()) add(
                 ProviderConfig("openrouter", orUrl, openRouterKey.trim(), "openrouter/free")
@@ -301,7 +301,7 @@ fun JarvisApp() {
                             letterSpacing = 1.2.sp
                         )
                         Text(
-                            text = if (groqKey.isNotBlank() && openRouterKey.isNotBlank()) "v0.5 • Voice & Actions"
+                            text = if (groqKey.isNotBlank() && openRouterKey.isNotBlank()) "v0.6 • Media & Alerts"
                             else if (groqKey.isNotBlank()) "Groq • Actions Enabled"
                             else if (openRouterKey.isNotBlank()) "OpenRouter • Actions Enabled"
                             else "Add API keys to start",
