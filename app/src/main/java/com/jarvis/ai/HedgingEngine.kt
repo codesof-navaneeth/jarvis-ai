@@ -125,7 +125,7 @@ object HedgingEngine {
 
             val full = StringBuilder()
             BufferedReader(InputStreamReader(conn.inputStream)).use { reader ->
-                var line: String?
+                var line: String? = null
                 while (scope.isActive && reader.readLine().also { line = it } != null) {
                     val l = line ?: continue
                     if (!l.startsWith("data: ")) continue
